@@ -1,15 +1,14 @@
 import express, { Router } from "express";
-import { sendResponse } from "../utils/response";
 import { healthRoutes } from "./health";
 import { authRoutes } from "./auth";
 import { csrfRoute } from "./csrf";
 import { authSession } from "../middlewares/session";
-import { authenticated } from "../middlewares/auth";
 import { requireCsrf } from "../middlewares/csrf";
 import rateLimit from "express-rate-limit";
 import { baseRateLimit } from "../lib/rate-limit";
 import { ONE_MINUTE } from "../utils/time-units";
 import { postRoutes } from "./post";
+import { tagRoutes } from "./tag";
 
 const csrfLimiter = rateLimit({
 	...baseRateLimit,
@@ -32,3 +31,4 @@ apiRoutes.use(requireCsrf);
 apiRoutes.use("/auth", authRoutes);
 
 apiRoutes.use("/posts", postRoutes);
+apiRoutes.use("/tags", tagRoutes);

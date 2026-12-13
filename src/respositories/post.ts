@@ -30,7 +30,9 @@ type Filter = Partial<
 		| "visibility"
 		| "comment_policy"
 	>
->;
+> & {
+	tags?: string[];
+}
 
 const buildWhere = (filter: Filter) => {
 	// TODO: Update the visibility when there is an endpoint to follow authors
@@ -67,13 +69,23 @@ const buildWhere = (filter: Filter) => {
 		where.push(`posts.author_id = $${params.length}`);
 	}
 
+	if (filter?.tags?.length) {
+		params.push(filter.tags);
+		where.push(`EXISTS (
+			SELECT 1
+			FROM post_tags pt
+			JOIN tags t ON t.id = pt.tag_id
+			WHERE pt.post_id = posts.id AND t.name = ANY($${params.length}::text[])
+		)`);
+	}
+
 	return {
 		where: where.join(" AND "),
 		params,
 	};
 };
 
-export const createDbPost = async (
+export const createDbPostWithTags = async (
 	post: Pick<
 		PostDb,
 		| "title"
@@ -83,25 +95,40 @@ export const createDbPost = async (
 		| "comment_policy"
 		| "visibility"
 	>,
-): Promise<PostDb | null> => {
-	const { rows } = await pool.query<PostDb>(
+	tags: string[]
+) => {
+	const { rows } = await pool.query(
 		`
-    INSERT INTO posts (title,body,author_id,status,comment_policy,visibility)
-    VALUES ($1,$2,$3,$4,$5,$6)
-    RETURNING *
-    `,
-		[
-			post.title,
-			post.body,
-			post.author_id,
-			post.status,
-			post.comment_policy,
-			post.visibility,
-		],
+		WITH new_post AS (
+			INSERT INTO posts (title,body,author_id,status,comment_policy,visibility)
+			VALUES ($1,$2,$3,$4,$5,$6)
+			RETURNING *
+		),
+		tag_rows AS (
+			-- create any missing tags; for existing ones, return their id
+			INSERT INTO tags (name)
+			SELECT DISTINCT name
+				FROM unnest($7::text[]) AS name
+				ORDER BY name
+			ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+			RETURNING id, name
+		),
+		links AS (
+			INSERT INTO post_tags (post_id, tag_id)
+			SELECT new_post.id, tag_rows.id
+				FROM new_post
+				CROSS JOIN tag_rows
+		)
+		SELECT
+			new_post.*,
+			COALESCE((SELECT json_agg(tag_rows.name ORDER BY tag_rows.name) FROM tag_rows), '[]'::json) AS tags
+		FROM new_post
+		`,
+		[post.title, post.body, post.author_id, post.status, post.comment_policy, post.visibility, tags],
 	);
 
-	return rows?.[0] || null;
-};
+	return rows[0];
+}
 
 export const getAllDbPosts = async ({
 	page,
@@ -127,7 +154,13 @@ export const getAllDbPosts = async ({
 				'id', users.id,
 				'first_name', users.first_name,
 				'last_name', users.last_name
-			) AS author
+			) AS author,
+			COALESCE((
+				SELECT json_agg(t.name ORDER BY t.name)
+				FROM post_tags pt
+				JOIN tags t ON t.id = pt.tag_id
+				WHERE pt.post_id = posts.id
+			), '[]'::json) AS tags
     FROM posts
 		LEFT JOIN users
 		ON posts.author_id = users.id
@@ -172,7 +205,13 @@ export const getUndeletedDbPostById = async (
 				'id', users.id,
 				'first_name', users.first_name,
 				'last_name', users.last_name
-			) AS author
+			) AS author,
+			COALESCE((
+				SELECT json_agg(t.name ORDER BY t.name)
+				FROM post_tags pt
+				JOIN tags t ON t.id = pt.tag_id
+				WHERE pt.post_id = posts.id
+			), '[]'::json) AS tags
     FROM posts
 		LEFT JOIN users
 		ON posts.author_id = users.id
@@ -190,7 +229,22 @@ export const getUndeletedAuthorDbPostById = async (
 ): Promise<Omit<PostDb, "deleted_at"> | null> => {
 	const { rows } = await pool.query<PostDb>(
 		`
-    SELECT title, body, author_id, status, comment_policy, visibility, created_at, updated_at, archived_at
+    SELECT
+			title,
+			body,
+			author_id,
+			status,
+			comment_policy,
+			visibility,
+			created_at,
+			updated_at,
+			archived_at,
+			COALESCE((
+				SELECT json_agg(t.name ORDER BY t.name)
+				FROM post_tags pt
+				JOIN tags t ON t.id = pt.tag_id
+				WHERE pt.post_id = posts.id
+			), '[]'::json) AS tags
     FROM posts
     WHERE status <> 'deleted' AND id = $1 AND author_id = $2
     `,

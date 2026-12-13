@@ -5,7 +5,7 @@ import { sendResponse } from "../utils/response";
 import {
 	archiveDbPost,
 	changeDbPostVisibilityAndOrCommentPolicy,
-	createDbPost,
+	createDbPostWithTags,
 	deleteDbPost,
 	getAllDbPosts,
 	getUndeletedAuthorDbPostById,
@@ -25,6 +25,7 @@ const postBaseSchema = z.object({
 		.string({ error: "Body is required!" })
 		.trim()
 		.min(1, "Body is required"),
+	tags: z.array(z.string().toLowerCase()).optional().default([]),
 	status: z.enum(["published", "archived", "deleted"]).default("published"),
 	visibility: z.enum(["public", "followers-only"]).default("public"),
 	comment_policy: z
@@ -50,6 +51,11 @@ const getPostsSchema = z
 		comment_policy: postBaseSchema.shape.comment_policy.unwrap().optional(),
 		title: z.string().optional(),
 		body: z.string().optional(),
+		tags: z.preprocess(
+			(tags) =>
+				tags !== undefined && !Array.isArray(tags) ? [tags] : tags,
+			z.array(z.string()).optional(),
+		),
 	})
 	.extend(paginationSchema.shape);
 
@@ -114,12 +120,12 @@ export const getOne: RequestHandler = requestAsync(async (req, res, next) => {
 });
 
 export const create: RequestHandler = requestAsync(async (req, res, next) => {
-	const payload = {
+	const { tags, ...payload } = {
 		...parseData(createPostSchema, req.body || {}),
 		author_id: req.user!.id,
 	};
 
-	const post = await createDbPost(payload);
+	const post = await createDbPostWithTags(payload, tags);
 
 	sendResponse({
 		data: { post },
